@@ -1,0 +1,85 @@
+# アンケートの設定（日本語版）。The English version is config.yaml.
+# 自分のアンケートで使うときは、このファイルだけを編集します。コードの変更は不要です。
+# コロンの左：コードで使う変数名
+# コロンの右：出力データの列名（完全に一致させてください）
+# 列名に半角のコロンや # が含まれる場合は "半角の二重引用符" で囲んでください。
+# 以下の質問文は例です。実際の調査票に合わせて置き換えてください。
+
+language: ja               # レポートの言語：en または ja
+
+respondent_id: 回答者ID    # 重複回答の確認に使用
+duration: 回答時間         # 「95」「95秒」「2分30秒」に対応。列がない場合は null
+
+# 注意確認項目。ない場合は null
+attention_check:
+  column: Q13 この質問では「そう思う」を選んでください
+  expected: そう思う
+
+# 尺度の得点
+likert:
+  min: 1
+  max: 5
+  labels:
+    全くそう思わない: 1
+    そう思わない: 2
+    どちらともいえない: 3
+    そう思う: 4
+    とてもそう思う: 5
+
+# 無回答として扱う値
+missing_values: ["（スキップ）", "N/A", "-3"]
+
+# 各尺度は複数項目の平均点です。逆転項目は reverse に書きます。
+scales:
+  ai_exposure:
+    label: AIコンテンツへの接触度
+    items:
+      exp1: Q1 ゲーム内でAI生成コンテンツをよく見かける
+      exp2: Q2 どのゲームコンテンツがAIで生成されたものか見分けられる
+      exp3: Q3 ゲーム制作でAIがどのように使われているか理解している
+    reverse: []
+  perceived_quality:
+    label: 知覚品質
+    items:
+      qua1: Q4 AI生成のゲームコンテンツは完成度が高い
+      qua2: Q5 AI生成のゲームコンテンツは自分の好みに合っている
+      qua3: Q6 AI生成のゲームコンテンツは雑に見える
+    reverse: [qua3]
+  perceived_sincerity:
+    label: 知覚された誠実さ
+    items:
+      sin1: Q7 AI生成コンテンツを使う会社も、丁寧にゲームを作っている
+      sin2: Q8 AI生成のゲームコンテンツには独創性がある
+      sin3: Q9 AI生成コンテンツを使うのは、プレイヤーを軽く見ている証拠だ
+    reverse: [sin3]
+  purchase_intent:
+    label: 購入意向
+    items:
+      pur1: Q10 AI生成コンテンツを含むゲームを購入してもよい
+      pur2: Q11 AIで生成されたスキンやアイテムにお金を払ってもよい
+      pur3: Q12 AI生成コンテンツを含む有料ゲームを友人に勧めたい
+    reverse: []
+
+# 数値で答える質問
+numeric:
+  weekly_hours: Q14 1週間に何時間ゲームをしますか
+
+# 単一選択の質問
+categorical:
+  played_ai_game: Q15 AI生成コンテンツを含むと明記されたゲームを遊んだことがありますか
+  age_group: Q16 あなたの年齢層を教えてください
+  monthly_spend: Q17 ゲームに使う金額は1か月平均でいくらですか
+
+# クリーニングのルール。使わないものは null
+cleaning:
+  min_duration_seconds: 60    # これより短い回答時間は無効
+  max_missing_rate: 0.2       # 尺度項目の欠損率がこれを超える回答は無効
+  drop_straight_lining: true  # すべての尺度項目で同じ回答は無効
+  min_answered_ratio: 0.6     # 尺度得点の計算に必要な回答項目の割合
+
+# 統計分析
+analysis:
+  group_by: [played_ai_game]  # 尺度得点を比較する群
+  outcome: purchase_intent    # 回帰分析の目的変数
+  predictors: [ai_exposure, perceived_quality, perceived_sincerity]
+  controls: [weekly_hours, age_group]

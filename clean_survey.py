@@ -1,14 +1,15 @@
-"""问卷数据清洗。
+"""Clean survey data. / アンケートデータのクリーニング。
 
-用法：
-    python clean_survey.py data/你的数据.csv
+Usage / 使い方:
+    python clean_survey.py data/your_export.csv
+    python clean_survey.py data/your_export.csv --config config.ja.yaml
 
-输出：
-    outputs/clean.csv            清洗后的数据
-    outputs/cleaning_report.md   每一步剔除了多少份、哪些答案没能识别
+Output / 出力:
+    outputs/clean.csv
+    outputs/cleaning_report.md
 
-输出里只保留 config.yaml 中写明的列。昵称、手机号、IP 等没有写进配置的列
-会被丢弃，不会进入清洗后的数据。
+Only the columns named in the config file are kept. Anything else, such as nicknames,
+phone numbers or IP addresses, never reaches the cleaned data.
 """
 from __future__ import annotations
 
@@ -20,36 +21,29 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from messages import MESSAGES
+
 NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+# English and Japanese units. Chinese units are accepted too, as some platforms export them.
+DURATION = re.compile(
+    r"(?:(\d+)\s*(?:hours?|hrs?|h|時間|小时))?\s*"
+    r"(?:(\d+)\s*(?:minutes?|mins?|m|分钟|分))?\s*"
+    r"(?:(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s|秒))?",
+    re.IGNORECASE,
+)
 
 
 def load_config(path: str | Path) -> dict:
     with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
-
-def read_table(path: str | Path) -> pd.DataFrame:
-    """读取 csv 或 xlsx。csv 兼容 UTF-8 和 GBK 两种常见编码。"""
-    path = Path(path)
-    if path.suffix.lower() == ".xlsx":
-        df = pd.read_excel(path, dtype=str)
-    elif path.suffix.lower() == ".csv":
-        for encoding in ("utf-8-sig", "gb18030"):
-            try:
-                df = pd.read_csv(path, dtype=str, encoding=encoding)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            raise ValueError(f"无法识别 {path} 的编码，请另存为 UTF-8 格式的 csv")
-    else:
-        raise ValueError(f"只支持 .csv 和 .xlsx，收到的是 {path.suffix or path.name}")
-    df.columns = [str(c).strip() for c in df.columns]
-    return df
+        cfg = yaml.safe_load(f)
+    if cfg.get("language") not in MESSAGES:
+        raise ValueError(f"{path}: language must be one of {sorted(MESSAGES)}")
+    return cfg
 
 
 def column_map(cfg: dict) -> dict[str, str]:
-    """返回 {变量名: 原始列标题}。"""
+    """Return {variable name: column title in the export}."""
+    t = MESSAGES[cfg["language"]]
     pairs: list[tuple[str, str]] = [("respondent_id", cfg["respondent_id"])]
     if cfg.get("duration"):
         pairs.append(("duration", cfg["duration"]))
@@ -60,22 +54,55 @@ def column_map(cfg: dict) -> dict[str, str]:
     pairs.extend((cfg.get("numeric") or {}).items())
     pairs.extend((cfg.get("categorical") or {}).items())
 
-    for kind, values in (("变量名", [p[0] for p in pairs]), ("列标题", [p[1] for p in pairs])):
-        repeated = [v for v, n in Counter(values).items() if n > 1]
+    for message, position in (("err_duplicate_names", 0), ("err_duplicate_titles", 1)):
+        repeated = [v for v, n in Counter(p[position] for p in pairs).items() if n > 1]
         if repeated:
-            raise ValueError(f"config.yaml 里有重复的{kind}：{repeated}")
+            raise ValueError(t[message].format(values=repeated))
     return dict(pairs)
 
 
+def read_table(path: str | Path, cfg: dict) -> pd.DataFrame:
+    """Read a CSV or XLSX export as text.
+
+    Shift-JIS and GBK files can often be decoded as each other without an error, so the
+    encoding whose headers match the config file wins.
+    """
+    path = Path(path)
+    t = MESSAGES[cfg["language"]]
+    # Only empty cells are missing here. By default pandas would also drop a real answer "None".
+    options = {"dtype": str, "keep_default_na": False, "na_values": [""]}
+
+    def tidy(df: pd.DataFrame) -> pd.DataFrame:
+        df.columns = [str(c).strip() for c in df.columns]
+        return df
+
+    if path.suffix.lower() == ".xlsx":
+        return tidy(pd.read_excel(path, **options))
+    if path.suffix.lower() != ".csv":
+        raise ValueError(t["err_format"].format(got=path.suffix or path.name))
+
+    wanted = set(column_map(cfg).values())
+    fallback = None
+    for encoding in ("utf-8-sig", "cp932", "gb18030"):
+        try:
+            df = tidy(pd.read_csv(path, encoding=encoding, **options))
+        except (UnicodeDecodeError, pd.errors.ParserError):
+            continue
+        if wanted <= set(df.columns):
+            return df
+        fallback = df if fallback is None else fallback
+    if fallback is None:
+        raise ValueError(t["err_encoding"].format(path=path))
+    return fallback
+
+
 def select_columns(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """只取配置中写明的列，并改成英文变量名。"""
+    """Keep only the configured columns and give them their variable names."""
     mapping = column_map(cfg)
     absent = [title for title in mapping.values() if title not in raw.columns]
     if absent:
-        raise ValueError(
-            "数据里找不到这些列：\n  " + "\n  ".join(absent)
-            + "\n数据里实际的列是：\n  " + "\n  ".join(raw.columns)
-        )
+        raise ValueError(MESSAGES[cfg["language"]]["err_missing_columns"].format(
+            absent="\n  ".join(absent), found="\n  ".join(raw.columns)))
     df = raw[list(mapping.values())].copy()
     df.columns = list(mapping)
     df = df.apply(lambda col: col.str.strip())
@@ -84,15 +111,13 @@ def select_columns(raw: pd.DataFrame, cfg: dict) -> pd.DataFrame:
 
 
 def parse_duration(value) -> float:
-    """把 "95"、"95秒"、"2分30秒"、"1小时2分" 换算成秒。"""
+    """Convert "95", "95 sec", "2m 30s", "2分30秒" or "1時間2分" to seconds."""
     if pd.isna(value):
         return float("nan")
     text = str(value).strip()
     if NUMBER.fullmatch(text):
         return float(text)
-    match = re.fullmatch(
-        r"(?:(\d+)\s*(?:小时|时))?\s*(?:(\d+)\s*(?:分钟|分))?\s*(?:(\d+(?:\.\d+)?)\s*秒)?", text
-    )
+    match = DURATION.fullmatch(text)
     if not match or not any(match.groups()):
         return float("nan")
     hours, minutes, seconds = (float(g) if g else 0.0 for g in match.groups())
@@ -100,7 +125,7 @@ def parse_duration(value) -> float:
 
 
 def parse_number(value) -> float:
-    """取出唯一的数字，如 "12小时" -> 12。"10-20" 这类区间不猜，返回缺失。"""
+    """Read a single number, e.g. "12 hours" -> 12. Ranges like "10-20" are not guessed."""
     if pd.isna(value):
         return float("nan")
     found = NUMBER.findall(str(value))
@@ -108,12 +133,13 @@ def parse_number(value) -> float:
 
 
 def parse_likert(value, likert: dict) -> float:
-    """把量表答案换成数字。识别不了或超出范围的返回缺失。"""
+    """Convert a scale answer to a number. Unknown or out-of-range answers become missing."""
     if pd.isna(value):
         return float("nan")
     text = str(value).strip()
-    if text in likert["labels"]:
-        return float(likert["labels"][text])
+    labels = {str(label).casefold(): score for label, score in likert["labels"].items()}
+    if text.casefold() in labels:
+        return float(labels[text.casefold()])
     if NUMBER.fullmatch(text):
         number = float(text)
         if likert["min"] <= number <= likert["max"] and number.is_integer():
@@ -122,7 +148,7 @@ def parse_likert(value, likert: dict) -> float:
 
 
 def convert(series: pd.Series, parser, problems: dict[str, Counter]) -> pd.Series:
-    """逐个转换，并记下填了内容但没能识别的答案。"""
+    """Parse every value and record the answers that were filled in but could not be read."""
     result = series.map(parser).astype(float)
     failed = series[series.notna() & result.isna()]
     if len(failed):
@@ -131,7 +157,8 @@ def convert(series: pd.Series, parser, problems: dict[str, Counter]) -> pd.Serie
 
 
 def clean(raw: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
-    """返回 (清洗后的数据, 清洗记录)。"""
+    """Return (cleaned data, cleaning log)."""
+    t = MESSAGES[cfg["language"]]
     rules = cfg["cleaning"]
     likert = cfg["likert"]
     df = select_columns(raw, cfg)
@@ -150,33 +177,34 @@ def clean(raw: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
     if "duration" in df:
         df["duration"] = convert(df["duration"], parse_duration, log["problems"])
 
-    def drop(reason: str, bad: pd.Series) -> None:
+    def drop(rule: str, bad: pd.Series) -> None:
         nonlocal df
         df = df[~bad]
-        log["steps"].append((reason, int(bad.sum()), len(df)))
+        log["steps"].append((rule, int(bad.sum()), len(df)))
 
-    # 编号为空的记录无法判断是否重复，保留
-    drop("重复提交（保留第一份）", df["respondent_id"].notna() & df["respondent_id"].duplicated())
+    # Rows without an ID cannot be checked for duplicates, so they are kept.
+    drop(t["rule_duplicate"], df["respondent_id"].notna() & df["respondent_id"].duplicated())
 
     limit = rules.get("min_duration_seconds")
     if limit is not None and "duration" in df:
-        drop(f"答题时间少于 {limit} 秒", df["duration"] < limit)
+        drop(t["rule_duration"].format(limit=limit), df["duration"] < limit)
 
     if cfg.get("attention_check"):
-        expected = str(cfg["attention_check"]["expected"])
-        drop("注意力检测题答错或未答", df["attention_check"].ne(expected).fillna(True).astype(bool))
+        expected = str(cfg["attention_check"]["expected"]).casefold()
+        answers = df["attention_check"].fillna("").astype(str).str.casefold()
+        drop(t["rule_attention"], answers != expected)
 
     limit = rules.get("max_missing_rate")
     if limit is not None:
-        drop(f"量表题缺失超过 {limit:.0%}", df[items].isna().mean(axis=1) > limit)
+        drop(t["rule_missing"].format(limit=limit), df[items].isna().mean(axis=1) > limit)
 
     if rules.get("drop_straight_lining"):
-        # 必须在反向计分之前判断
-        drop("所有量表题答案相同", df[items].nunique(axis=1) == 1)
+        # Must run before reverse scoring.
+        drop(t["rule_straight"], df[items].nunique(axis=1) == 1)
 
     df = df.drop(columns=["attention_check"], errors="ignore").copy()
 
-    # 反向计分：1 变 5，2 变 4……
+    # Reverse scoring: 1 becomes 5, 2 becomes 4, and so on.
     for scale in cfg["scales"].values():
         for item in scale.get("reverse") or []:
             df[item] = likert["min"] + likert["max"] - df[item]
@@ -190,43 +218,42 @@ def clean(raw: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
     return df.reset_index(drop=True), log
 
 
-def format_report(log: dict) -> str:
-    kept = log["n_clean"] / log["n_raw"] if log["n_raw"] else 0
+def format_report(log: dict, language: str) -> str:
+    t = MESSAGES[language]
+    rate = log["n_clean"] / log["n_raw"] if log["n_raw"] else 0
     lines = [
-        "# 数据清洗记录",
-        "",
-        f"原始 {log['n_raw']} 份，有效 {log['n_clean']} 份，有效率 {kept:.1%}。",
-        "",
-        "各步骤依次执行，每份问卷只计入最先触发的那一条。",
-        "",
-        "| 步骤 | 剔除 | 剩余 |",
-        "|---|---:|---:|",
+        f"# {t['clean_title']}", "",
+        t["clean_summary"].format(raw=log["n_raw"], valid=log["n_clean"], rate=rate), "",
+        t["clean_order"], "",
+        t["clean_header"], "|---|---:|---:|",
     ]
-    lines += [f"| {reason} | {removed} | {left} |" for reason, removed, left in log["steps"]]
-    lines += ["", "## 没能识别的答案（已按缺失处理）", ""]
-    if log["problems"]:
-        for name, counter in log["problems"].items():
-            shown = "、".join(f"“{value}”×{n}" for value, n in counter.most_common(5))
-            lines.append(f"- {name}：共 {sum(counter.values())} 个，例如 {shown}")
-    else:
-        lines.append("无")
-    lines += ["", "## 已丢弃的列", ""]
-    lines.append("、".join(log["dropped_columns"]) or "无")
+    lines += [f"| {rule} | {removed} | {left} |" for rule, removed, left in log["steps"]]
+    lines += ["", f"## {t['unread_title']}", ""]
+    for name, counter in log["problems"].items():
+        examples = t["comma"].join(
+            f"{t['quote'].format(value)}×{n}" for value, n in counter.most_common(5))
+        lines.append(t["unread_line"].format(
+            name=name, total=sum(counter.values()), examples=examples))
+    if not log["problems"]:
+        lines.append(t["none"])
+    lines += ["", f"## {t['dropped_title']}", ""]
+    lines.append(t["comma"].join(log["dropped_columns"]) or t["none"])
     return "\n".join(lines) + "\n"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="问卷数据清洗")
-    parser.add_argument("input", help="问卷平台导出的 .csv 或 .xlsx")
-    parser.add_argument("--config", default="config.yaml")
-    parser.add_argument("--out", default="outputs", help="输出文件夹")
+    parser = argparse.ArgumentParser(description="Clean survey data / アンケートデータのクリーニング")
+    parser.add_argument("input", help="survey export, .csv or .xlsx / アンケートの出力ファイル")
+    parser.add_argument("--config", default="config.yaml", help="config file / 設定ファイル")
+    parser.add_argument("--out", default="outputs", help="output folder / 出力フォルダ")
     args = parser.parse_args()
 
-    df, log = clean(read_table(args.input), load_config(args.config))
+    cfg = load_config(args.config)
+    df, log = clean(read_table(args.input, cfg), cfg)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     df.to_csv(out / "clean.csv", index=False, encoding="utf-8-sig")
-    report = format_report(log)
+    report = format_report(log, cfg["language"])
     (out / "cleaning_report.md").write_text(report, encoding="utf-8")
     print(report)
 

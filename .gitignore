@@ -1,4 +1,4 @@
-# 问卷数据和分析结果不上传，避免公开受访者信息
+# Survey data and results stay local, to protect respondents.
 data/
 outputs/
 *.csv
@@ -12,5 +12,5 @@ __pycache__/
 .venv/
 venv/
 
-# 系统文件
+# System files
 .DS_Store
