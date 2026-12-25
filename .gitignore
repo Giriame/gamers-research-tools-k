@@ -1,0 +1,16 @@
+# 问卷数据和分析结果不上传，避免公开受访者信息
+data/
+outputs/
+*.csv
+*.xlsx
+*.xls
+*.sav
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# 系统文件
+.DS_Store

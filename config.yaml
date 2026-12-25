@@ -1,0 +1,81 @@
+# 问卷配置
+# 换成你自己的问卷时，只需要改这个文件，不用改代码。
+# 冒号左边是代码里用的变量名（英文），右边是导出表格里的列标题，必须一字不差。
+# 下面的题目是示例，请按你的正式问卷替换。
+
+respondent_id: 序号        # 用来识别重复提交
+duration: 所用时间         # 支持 "95"、"95秒"、"2分30秒"；没有这一列就写 null
+
+# 注意力检测题；没有就写 null
+attention_check:
+  column: Q13 本题请直接选择“同意”
+  expected: 同意
+
+# 量表的计分方式
+likert:
+  min: 1
+  max: 5
+  labels:
+    非常不同意: 1
+    不同意: 2
+    一般: 3
+    同意: 4
+    非常同意: 5
+
+# 这些值按“没有作答”处理
+missing_values: ["(跳过)", "(空)", "-3"]
+
+# 量表：每个量表由几道题取平均分。reverse 里写需要反向计分的题。
+scales:
+  ai_exposure:
+    label: AI内容接触程度
+    items:
+      exp1: Q1 我经常在游戏中遇到AI生成的内容
+      exp2: Q2 我能分辨出哪些游戏内容是AI生成的
+      exp3: Q3 我了解AI在游戏制作中的用途
+    reverse: []
+  perceived_quality:
+    label: 感知质量
+    items:
+      qua1: Q4 AI生成的游戏内容制作精良
+      qua2: Q5 AI生成的游戏内容符合我的审美
+      qua3: Q6 AI生成的游戏内容看起来很粗糙
+    reverse: [qua3]
+  perceived_sincerity:
+    label: 感知诚意
+    items:
+      sin1: Q7 使用AI生成内容的厂商仍然用心做游戏
+      sin2: Q8 AI生成的游戏内容具有原创性
+      sin3: Q9 使用AI生成内容说明厂商在敷衍玩家
+    reverse: [sin3]
+  purchase_intent:
+    label: 消费意愿
+    items:
+      pur1: Q10 我愿意购买含有AI生成内容的游戏
+      pur2: Q11 我愿意为AI生成的皮肤或道具付费
+      pur3: Q12 我会向朋友推荐含有AI生成内容的付费游戏
+    reverse: []
+
+# 数值题
+numeric:
+  weekly_hours: Q14 你每周玩游戏多少小时
+
+# 单选题
+categorical:
+  played_ai_game: Q15 你是否玩过明确标注含AI生成内容的游戏
+  age_group: Q16 你的年龄段
+  monthly_spend: Q17 你平均每月的游戏消费
+
+# 清洗规则；某一条不想用就写 null
+cleaning:
+  min_duration_seconds: 60    # 答题少于这个秒数视为无效
+  max_missing_rate: 0.2       # 量表题漏答超过这个比例视为无效
+  drop_straight_lining: true  # 所有量表题都选同一个答案视为无效
+  min_answered_ratio: 0.6     # 一个量表至少答了这个比例的题才计算平均分
+
+# 统计分析
+analysis:
+  group_by: [played_ai_game]  # 比较不同组别的量表得分
+  outcome: purchase_intent    # 回归的因变量
+  predictors: [ai_exposure, perceived_quality, perceived_sincerity]
+  controls: [weekly_hours, age_group]
